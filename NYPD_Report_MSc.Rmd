@@ -1,0 +1,367 @@
+---
+title: "NYDP Shooting Incidents"
+date: "25/05/2026"
+output:
+  html_document:
+    theme: journal
+  pdf_document: default
+---
+
+<style>
+p {
+  text-align: justify;
+}
+</style>
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+#### Attention!
+
+Before attempting to knit this .rmd file, ensure you have the following packages installed to avoid running into any errors:
+
+- tidyverse
+- knitr
+- kableExtra
+
+
+## Introduction
+
+The NYPD (New York Police Department) is the primary law enforcement agency in NYC (New York City), the most populous city in the United States of America. NYC is split into five main areas called Boroughs, and each Borough is made up of several smaller areas called Precincts. You can check it out in these  [borough](https://nycmap360.com/nyc-boroughs-map) and [precinct](https://www.nyc.gov/site/nypd/bureaus/patrol/find-your-precinct.page) maps. The dataset that inspired this report lists out shooting incidents that occurred in NYC starting from 2006 until the end of the previous calendar year. Though it appears to have been archived by the website, ending the data at 2024. Each record represents a shooting victim in NYC and includes all related information. The metadata for the aforementioned dataset can be found [here](https://catalog.data.gov/dataset/archived_nypd-shooting-incident-data-historic?from_hint=eyJxIjoiTllQRCBTaG9vdGluZyBJbmNpZGVudCBEYXRhIiwic29ydCI6InJlbGV2YW5jZSJ9).
+
+There are many directions one can go with this dataset, and at different levels of depth. I will choose to have a narrower focus that will align with a particular aim: to glean insights that will optimize the efficiency of NYPD dispatchments / patrol schedules. It will do so by looking at when and where these shootings tend to happen. Although demographic data on the shooters and victims are also available, we will be looking at time and area data specifically as they are easier to work with when it comes to patrol schedules. 
+
+
+#### Disclaimers
+I'm operating under the assumption that:
+
+- I’m restricted to this dataset
+- The shooting incidents dataset managed to capture all the shootings that have actually occurred  
+
+
+## Data Preparation
+
+Let's begin by loading in the packages that are required for running this report:
+```{r library, warning = FALSE, message=FALSE}
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+```
+
+
+The dataset will be pulled from the 'NYC Open Data' website:
+```{r dataimport}
+data_url <- "https://data.cityofnewyork.us/api/views/833y-fsy8/rows.csv?accessType=DOWNLOAD"
+nypd_shooting_data_raw <- read.csv(data_url)
+```
+The table has `r nrow(nypd_shooting_data_raw)` rows and `r ncol(nypd_shooting_data_raw)` columns. Let's take a sneak peak at the table:
+```{r sneakpeek}
+kable(head(nypd_shooting_data_raw), row.names = TRUE) %>% # first 6 rows
+  kable_styling() %>%
+  scroll_box(width = "100%", height = "500px")
+
+kable(tail(nypd_shooting_data_raw)) %>% # last 6 rows
+  kable_styling() %>%
+  scroll_box(width = "100%", height = "500px")
+```
+
+In order to better understand the data prior to preparing it, I referred to the description of each column provided [here](https://data.cityofnewyork.us/Public-Safety/ARCHIVED_NYPD-Shooting-Incident-Data-Historic-/833y-fsy8/about_data). It appears that the data is structured around incidents, wherein each incident you can have multiple victims. So what you get is one row per victim per incident:
+```{r incidents}
+nypd_shooting_data_raw %>% 
+  count(INCIDENT_KEY) %>%
+  filter(n > 1) %>%
+  arrange(desc(n)) %>%
+  head(5) # see how many times each key appears, basically arranging incidents by how many victims they had
+
+
+nypd_shooting_data_raw %>%
+  filter(INCIDENT_KEY == 274445543) %>%
+  as.data.frame() %>%
+  kable() %>%
+  kable_styling() %>%
+  scroll_box(width = "100%")# this clearly shows the one row per victim per incident structure 
+```
+
+The dataset contains `r n_distinct(nypd_shooting_data_raw$INCIDENT_KEY)` shooting incidents and `r nrow(nypd_shooting_data_raw)` victims. The number of incidents and the number of victims are both valid lenses through which you decide on how you want to allocate your resources. Moving forward you will see that we will combine both, along with how deadly each shooting was. 
+
+Let's look at all the columns available at our disposal:
+```{r columns}
+colnames(nypd_shooting_data_raw)
+```
+
+Right off the bat, we'll be removing the following columns as they're made redundant by our individual latitude and longitude columns:
+
+- X_COORD_CD 
+- Y_COORD_CD 
+- Lon_Lat 
+
+```{r colremoves}
+nypd_shooting_data_intermediate <- nypd_shooting_data_raw %>% # note the variable name change, we're introducing the 'intermediate' data frame upon the first data cleaning step
+  select(-c(X_COORD_CD, Y_COORD_CD, Lon_Lat))
+```
+
+
+Now let us convert our columns to their appropriate data types:
+```{r datatypes}
+nypd_shooting_data_intermediate <- nypd_shooting_data_intermediate %>%
+  mutate(
+    # Character
+    INCIDENT_KEY            = as.character(INCIDENT_KEY),
+    
+    # Date & Time
+    OCCUR_DATE              = as.Date(OCCUR_DATE, format = "%m/%d/%Y"),
+    OCCUR_TIME              = hms(OCCUR_TIME),
+    
+    # Factors
+    BORO                    = as.factor(BORO),
+    PRECINCT                = as.factor(PRECINCT),
+    JURISDICTION_CODE       = as.factor(JURISDICTION_CODE),
+    STATISTICAL_MURDER_FLAG = as.factor(STATISTICAL_MURDER_FLAG),
+    PERP_AGE_GROUP          = as.factor(PERP_AGE_GROUP),
+    PERP_SEX                = as.factor(PERP_SEX),
+    PERP_RACE               = as.factor(PERP_RACE),
+    VIC_AGE_GROUP           = as.factor(VIC_AGE_GROUP),
+    VIC_SEX                 = as.factor(VIC_SEX),
+    VIC_RACE                = as.factor(VIC_RACE),
+    LOC_OF_OCCUR_DESC       = as.factor(LOC_OF_OCCUR_DESC),
+    LOC_CLASSFCTN_DESC      = as.factor(LOC_CLASSFCTN_DESC),
+    LOCATION_DESC           = as.factor(LOCATION_DESC),
+    
+    # Numeric
+    Latitude                = as.numeric(Latitude),
+    Longitude               = as.numeric(Longitude)
+  )
+```
+
+
+Let's see where we're at now:
+```{r summary}
+summary(nypd_shooting_data_intermediate)
+```
+
+The perpetrator demographic data is fairly sparse, and they are not the focus of this report as we're looking at when and where shootings tend to happen, as opposed to by whom and who's afflicted. The majority of values contained in the three location description columns are null; this doesn't necessarily mean that the data is unusable, insights can still be gleaned by cross-referencing with other columns and external sources before eventually imputing them. Having said that, these descriptive columns will still be excluded from this report. In regards to jurisdiction codes, pretty much all the records here already pertain to a NYPD jurisdiction code so the column doesn't offer any information that's insightful for the scope of our report. 
+
+Removing:
+
+- JURISDICTION_CODE
+- LOCATION_DESC
+- LOC_OF_OCCUR_DESC
+- LOC_CLASSFCTN_DESC
+- PERP_AGE_GROUP
+- PERP_SEX
+- PERP_RACE
+- VIC_AGE_GROUP
+- VIC_SEX
+- VIC_RACE
+
+
+```{r colremoves2}
+nypd_shooting_data_intermediate <- nypd_shooting_data_intermediate %>%
+  select(-c(JURISDICTION_CODE, LOCATION_DESC, LOC_OF_OCCUR_DESC, LOC_CLASSFCTN_DESC, PERP_AGE_GROUP, PERP_SEX, PERP_RACE, VIC_AGE_GROUP, VIC_SEX, VIC_RACE))
+```
+
+
+Let's parse out our date and time fields into their constituent components to allow for more granular insights: 
+```{r datetimeparse}
+nypd_shooting_data_intermediate <- nypd_shooting_data_intermediate %>% 
+  mutate(
+    YEAR  = year(OCCUR_DATE),
+    MONTH = month(OCCUR_DATE, label = TRUE),
+    WDAY  = wday(OCCUR_DATE, label = TRUE),   
+    HOUR  = hour(OCCUR_TIME)
+  )
+```
+
+We'll introduce a new 'shift' column that will split up the 24 hour clock into 4 distinct time windows:
+```{r shifts}
+nypd_shooting_data_clean <- nypd_shooting_data_intermediate %>% # saving it into a data frame with 'clean' in the var name suffix to signal the end of data prep
+  mutate(SHIFT = factor(case_when(
+    HOUR >= 6  & HOUR < 12 ~ "Morning (06:00-12:00)",
+    HOUR >= 12 & HOUR < 18 ~ "Afternoon (12:00-18:00)",
+    HOUR >= 18 & HOUR < 24 ~ "Evening (18:00-00:00)",
+    HOUR >= 0  & HOUR < 6  ~ "Late Night (00:00-06:00)",
+  ), levels = c("Late Night (00:00-06:00)", "Morning (06:00-12:00)",
+                "Afternoon (12:00-18:00)", "Evening (18:00-00:00)")))
+```
+
+
+Final check to ensure everything looks as expected:
+```{r summary2}
+summary(nypd_shooting_data_clean)
+```
+
+
+
+## Analysis & Visualization
+
+We'll begin our analysis by looking at how shootings have trended over time in terms of the number of victims. This will inform us on how to move forward when it comes to modeling the data and gleaning actionable insights.
+
+Trend over time in a table format:
+```{r trendtable}
+shooting_victims <- nypd_shooting_data_clean %>%
+  group_by(YEAR, BORO) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  pivot_wider(names_from = BORO, values_from = count) %>%
+  arrange(YEAR)
+
+kable(shooting_victims)
+```
+
+Trend over time in a line chart to observe patterns more clearly:
+```{r trendchart}
+nypd_shooting_data_clean %>%
+  group_by(YEAR, BORO) %>%
+  summarise(count = n(), .groups = "drop") %>%
+  arrange(YEAR) %>%
+  ggplot(aes(x = YEAR, y = count, color = BORO)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  labs(
+    title   = "Shooting Victims by Borough Over Time",
+    x       = "Year",
+    y       = "Number of Victims",
+    color   = "Borough"
+  ) +
+  theme_minimal()
+```
+
+There is a huge spike in victims in the year 2020, which coincides with the COVID-19 pandemic. This is an interesting correlation that could be investigated in a separate study to see if the pandemic had any causal effects on the spike and why. But for the purposes of this study where we simply want to find hotspots & critical times, the year 2020 signals a nice point upon which we'll start analyzing data since we want to focus on modern trends while still having sufficient volume of data.
+
+What will follow below is the meat of this analysis. We'll base NYPD patrol scheduling decisions on three factors:
+
+- Shooting Incidents
+- Number of Victims 
+- Deadliness of Shootings
+
+We'll then normalize these factors and combine them into a composite score that takes the weighted average, and since patrol schedules are designed by time and area, we'll look at combinations of precincts and time windows (i.e. shifts) that are the most probelmatic in terms of said composite score.
+
+
+```{r hotspots}
+precinct_shift_combined <- nypd_shooting_data_clean %>%
+  filter(YEAR >= 2020) %>% # post-COVID data to reflect modern patterns and gather sufficient volume
+  group_by(BORO, PRECINCT, SHIFT) %>%
+  summarise( # the three factors
+    incidents              = n_distinct(INCIDENT_KEY),
+    victims                = n(),
+    deceased_victims       = sum(STATISTICAL_MURDER_FLAG == "true", na.rm = TRUE),
+    .groups                = "drop" # allows us to mutate further downstream
+  ) %>%
+  mutate(
+    # normalizing each metric on a 0-1 scale
+    score_incidents = incidents / max(incidents),
+    score_victims   = victims / max(victims),
+    score_deadly    = deceased_victims / max(deceased_victims),
+    # weighted average where weights add up to 1 and are allocated based on priority
+    composite_score = round((score_incidents * 0.3 +
+                               score_victims   * 0.3 +
+                               score_deadly    * 0.4), 3)
+  ) %>%
+  arrange(desc(composite_score)) %>% # ordering results by highest (i.e. most problematic) composite score
+  head(10) # grabbing the top 10
+
+kable(precinct_shift_combined) %>%
+  kable_styling() %>%
+  scroll_box(width = "100%", height = "500px")
+```
+
+
+
+```{r top10}
+precinct_shift_combined %>%
+  mutate(label = paste("Precinct", PRECINCT, "|", BORO, "|", SHIFT)) %>%
+  ggplot(aes(x = reorder(label, composite_score), y = composite_score, fill = SHIFT)) +
+  geom_col() +
+  coord_flip() +
+  scale_x_discrete(labels = function(x) str_remove(x, " \\| (Morning|Afternoon|Evening|Late Night).*")) + # removing shift from label since it's redundant and messy
+  labs(
+    title = "Top 10 Precinct-Shift Combinations by Risk Score (2020-2024)",
+    x     = NULL,
+    y     = "Composite Risk Score",
+    fill  = "Shift"
+  ) +
+  theme_minimal()
+```
+
+These are the top 10 precinct and shift combinations that need to be looked into. At this point the NYPD would need to study their existing police patrol schedule and ensure that the dispatchments in place are proportional to these areas and times.
+
+#### Model
+
+We will now model the data by applying logistic regression to predict the probability that a particular shooting victim will die given in which precinct the shooting incident has occurred and in which time window (shift). We will be using the top 10 precinct & shift combinations as example predictions:
+```{r model}
+model <- glm(STATISTICAL_MURDER_FLAG ~ PRECINCT + SHIFT, # applying a generalized linear model
+             data   = nypd_shooting_data_clean %>% filter(YEAR >= 2020),
+             family = binomial) # applying logistic regression specifically given that the variable to predict is binary
+
+predictions <- data.frame(
+  PRECINCT = factor(c("75","44","73","46","42","47","75","46","73","48")),
+  SHIFT    = factor(c("Evening (18:00-00:00)","Evening (18:00-00:00)",
+                      "Evening (18:00-00:00)","Evening (18:00-00:00)",
+                      "Evening (18:00-00:00)","Evening (18:00-00:00)",
+                      "Late Night (00:00-06:00)","Late Night (00:00-06:00)",
+                      "Late Night (00:00-06:00)","Evening (18:00-00:00)"))
+)
+
+predictions$'PROBABILITY OF DEATH' <- round(predict(model, newdata = predictions, type = "response"), 3)
+kable(predictions)
+```
+
+
+
+## Discussion 
+
+There is clear bias in this report in that it is narrowly focused, it only looks at a subset of the variables available at our disposal, let alone additional external sources. However, we're mitigating this bias by being careful on how we interpret the results. Speaking of interpretation, there are a couple of important points to discuss when it comes to the results and ascertaining the next steps.
+
+**Actual vs Captured**
+
+When it comes to geographical and/or demographic patterns of crime, it is imperative to distinguish between crime that is committed and crime that is committed and then also documented. This nuance is important because it means that higher records of crime in a particular location, or for a particular demographic, doesn't necessarily mean higher level of crimes actually being committed. Higher records of crime could simply be a function of disproportionate police presence that actually catch the crimes being committed. This realization affects decisions of police resource allocation; if you see certain areas of higher crime it might not necessarily mean you should add more police there, it could actually be due to already existing disproportionate police presence.
+
+Having said that, I don't think this talking point applies here because shootings, particularly deadly ones, are very different from things like petty theft and drug dealing. Shootings are highly conspicuous events that are more than likely going to be caught eventually,  despite low police presence. This aligns with the key assumption I've made in the disclaimer section of introduction. 
+
+
+**Root Cause Analysis**
+
+Crime is usually a manifestation of socioeconomic conditions such as poverty; increasing police intervention for the outlined top 10 would address the symptoms but not the root cause. The next step should be the New York City Government looking into these patterns and conducting sophisticated field research to infer on causation and ultimately prevent shootings in the first place. Having said that, policing (if appropriately practiced) can at least contribute towards harm reduction by way of deterrence. 
+
+
+
+## Session Info
+
+*Here was my session info in case the document doesn't knit and you need to troubleshoot...*
+R version 4.5.1 (2025-06-13)
+Platform: aarch64-apple-darwin20
+Running under: macOS Tahoe 26.5.1
+
+
+Matrix products: default
+BLAS:   /System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libBLAS.dylib 
+LAPACK: /Library/Frameworks/R.framework/Versions/4.5-arm64/Resources/lib/libRlapack.dylib;  LAPACK version 3.12.1
+
+locale:
+[1] en_US.UTF-8/en_US.UTF-8/en_US.UTF-8/C/en_US.UTF-8/en_US.UTF-8
+
+
+attached base packages:
+[1] stats     graphics  grDevices utils     datasets  methods   base     
+
+other attached packages:
+ [1] kableExtra_1.4.0 knitr_1.51       lubridate_1.9.5  forcats_1.0.1    stringr_1.6.0   
+ [6] dplyr_1.2.1      purrr_1.2.2      readr_2.2.0      tidyr_1.3.2      tibble_3.3.1    
+[11] ggplot2_4.0.3    tidyverse_2.0.0 
+
+loaded via a namespace (and not attached):
+ [1] jsonlite_2.0.0     gtable_0.3.6       compiler_4.5.1     tidyselect_1.2.1   xml2_1.5.2        
+ [6] jquerylib_0.1.4    textshaping_1.0.5  systemfonts_1.3.2  scales_1.4.0       yaml_2.3.12       
+[11] fastmap_1.2.0      R6_2.6.1           generics_0.1.4     svglite_2.2.2      bslib_0.11.0      
+[16] pillar_1.11.1      RColorBrewer_1.1-3 tzdb_0.5.0         rlang_1.2.0        cachem_1.1.0      
+[21] stringi_1.8.7      xfun_0.57          sass_0.4.10        S7_0.2.2           viridisLite_0.4.3 
+[26] timechange_0.4.0   cli_3.6.6          withr_3.0.2        magrittr_2.0.5     digest_0.6.39     
+[31] grid_4.5.1         rstudioapi_0.18.0  hms_1.1.4          lifecycle_1.0.5    vctrs_0.7.3       
+[36] evaluate_1.0.5     glue_1.8.1         farver_2.1.2       rmarkdown_2.31     tools_4.5.1       
+[41] pkgconfig_2.0.3    htmltools_0.5.9   
+
+
+
+
+
